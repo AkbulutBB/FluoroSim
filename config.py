@@ -17,8 +17,11 @@ values from your Fusion 360 assembly.  Everything else works as-is.
    included -- do NOT assume translation-only; see derivation notes below).
 4. Fill in BOARD_TO_WORLD (ChArUco board origin + orientation in platform frame).
 5. Run tools/test_gvxr.py — confirm "ALL TESTS PASSED".
-6. Run main.py.
+6. Run main.py, and calibrate the probe tip there before relying on it.
 """
+
+import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -44,148 +47,82 @@ CHARUCO_MARKER_MM   = 13.5   # printed ArUco marker size inside each square
                               # (= 0.75 × square; adjust to match your print)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Two-cube probe geometry
+# Probe flag geometry (flat five-marker flag, design v3)
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# Probe body frame:
-#   Origin = bottom cube centre (the cube adjacent to the K-wire)
-#   +Z axis = pointing toward the top/handle cube
-#   K-wire exits from the −Z face of the bottom cube, 100 mm long
-#   Top cube centre is at +45 mm along Z (40 mm cubes, 5 mm spacer)
+# Probe body frame (mm), seen from the front with the handle up:
+#   Origin = centre of marker 14, on the printed marker surface
+#   +X = right,  +Y = toward the handle,  +Z = out of the markers, to the camera
 #
-#   Marker IDs:
-#     Bottom cube: four side faces, IDs 0–3  (+X, −X, +Y, −Y)
-#     Top    cube: four side faces, IDs 4–7  (+X, −X, +Y, −Y)
+#   Marker IDs (DICT_4X4_50, all upright, all in the plane Z = 0):
 #
+#        10 ─────── 11        handle side
+#            \   /
+#             14
+#            /   \
+#        12 ─────── 13        K-wire side
+#
+# Source: the Fusion model FluoroSimProjec.step (27 Dec 2026). If the flag or
+# the rod is redesigned, change the numbers here and nowhere else.
 
-CUBE_SIDE_MM   = 40.0    # cube side length (mm)
-MARKER_SIZE_MM = 32.0    # marker printed size per face (mm)
-CUBE_GAP_MM    = 45.0    # bottom→top cube centre distance (40 mm + 5 mm spacer)
-ROD_LENGTH_MM  = 100.0   # K-wire length from bottom cube face to tip
+PROBE_MARKER_MM = 30.0    # printed black square, side length
+PROBE_PITCH_MM  = 85.0    # centre-to-centre spacing of the corner markers
 
-_h = MARKER_SIZE_MM / 2.0   # half marker side = 16 mm
-_s = CUBE_SIDE_MM   / 2.0   # half cube side   = 20 mm
-_g = CUBE_GAP_MM             # 45 mm
-
-# ── Per-cube yaw about the probe long axis (+Z) ──────────────────────────────
-# One cube is physically mounted rotated 45 deg relative to the other, so that
-# any camera sees TWO faces per cube (corner-on) instead of one face-on. This
-# gives more independent angular constraints in the joint PnP solve.
-#
-# Only the RELATIVE yaw between the two cubes affects accuracy. A global yaw of
-# the whole probe is harmless here because the K-wire is coaxial with +Z
-# (ROD_TIP_IN_PROBE lies on the Z axis), so rotating the entire probe about Z
-# changes neither the tip position nor the trajectory direction.
-#
-# SIGN IS NOT YET FIELD-VERIFIED. +45 and -45 differ by 90 deg, which is a
-# relabeling of which marker ID sits on which face — so a wrong sign is a real
-# error in the model of the cubes' RELATIVE orientation, and it will corrupt any
-# solve that uses markers from both cubes at once. It is easy to detect and fix:
-# see "Verifying the yaw sign" below.
-PROBE_CUBE_BOTTOM_YAW_DEG = 45.0   # cube with the K-wire — mounted corner-on
-PROBE_CUBE_TOP_YAW_DEG    = 0.0    # handle-side cube — faces axis-aligned
-
-# Verifying the yaw sign
-# ----------------------
-# Watch the probe reprojection RMS reported by the tracker while holding the
-# probe so BOTH cubes are visible to one camera:
-#   * low, stable RMS (a few px)      -> relative yaw is modeled correctly
-#   * large RMS, or RMS that is fine  -> relative yaw is off by 90 deg;
-#     on single-cube views but jumps     flip the sign below to -45.0
-#     when the second cube appears
-# Single-cube RMS looks fine under either sign, so judge it only on frames
-# where both cubes are detected.
-
-
-# ── ID -> face assignment around each cube ───────────────────────────────────
-# Which marker ID sits on which physical face, in the order (+X, -X, +Y, -Y)
-# BEFORE the cube's yaw is applied.
-#
-# NOTE the default is NOT "sequential around the cube": (0, 1, 2, 3) here means
-# 0 and 1 are on OPPOSITE faces, and 2 and 3 are on opposite faces. If the
-# stickers were instead applied going around the cube (0, 1, 2, 3 adjacent),
-# the correct value is (0, 2, 1, 3).
-#
-# This matters enormously and is invisible until a camera sees two faces of the
-# SAME cube at once: opposite faces can never be seen together, so a wrong
-# ordering makes such frames geometrically impossible to fit and the solver
-# produces a wildly wrong pose. It stays hidden in face-on views and only
-# appears once a cube is mounted corner-on.
-#
-# Measure with tools/diagnose_probe_geometry.py — do not assume.
-PROBE_BOTTOM_FACE_ORDER = (0, 1, 2, 3)   # ids on (+X, -X, +Y, -Y)
-PROBE_TOP_FACE_ORDER    = (4, 5, 6, 7)   # ids on (+X, -X, +Y, -Y)
-
-# ── Per-face sticker rotation ────────────────────────────────────────────────
-# How many 90-degree steps each marker sticker is rotated on its cube face,
-# relative to the corner order assumed below (TL, TR, BR, BL viewed from
-# outside). 0 = as assumed, 1 = 90 deg, 2 = 180 deg, 3 = 270 deg.
-#
-# This matters because OpenCV's detectMarkers() returns corners in a fixed
-# order relative to the MARKER's own orientation. If a sticker was applied
-# rotated, the detected "top-left" corner corresponds to a different physical
-# 3-D corner, and that face contributes a large systematic reprojection error
-# that no global yaw or scale correction can absorb.
-#
-# Measure these with tools/diagnose_probe_geometry.py rather than guessing.
-PROBE_FACE_STICKER_ROT: dict[int, int] = {
-    0: 0, 1: 0, 2: 0, 3: 0,     # bottom cube
-    4: 0, 5: 0, 6: 0, 7: 0,     # top cube
+_c = PROBE_PITCH_MM / 2.0
+PROBE_MARKER_CENTRES: dict[int, tuple[float, float]] = {
+    10: (-_c,  _c),
+    11: ( _c,  _c),
+    12: (-_c, -_c),
+    13: ( _c, -_c),
+    14: (0.0, 0.0),
 }
 
 
-def _yaw_about_z(deg: float) -> np.ndarray:
-    """Rotation matrix about the probe long axis (+Z)."""
-    c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
-    return np.array([[c, -s, 0.0],
-                     [s,  c, 0.0],
-                     [0.0, 0.0, 1.0]], dtype=np.float64)
-
-
-def _cube_face_obj_pts(
-    z_centre: float, yaw_deg: float, ids: tuple[int, int, int, int]
-) -> dict[int, np.ndarray]:
-    """
-    Build the 4 side-face marker corner sets for one cube, in probe body frame.
-
-    `ids` are assigned in (+X, -X, +Y, -Y) face order as seen BEFORE the yaw is
-    applied — i.e. they follow the physical faces as the cube rotates, which is
-    what actually happens when you rotate the printed cube on its mount.
-
-    Corner order per marker: top-left, top-right, bottom-right, bottom-left
-    (OpenCV ArUco convention, viewed from outside the cube face).
-    """
-    base = {
-        ids[0]: [[ _s, -_h,  _h], [ _s,  _h,  _h], [ _s,  _h, -_h], [ _s, -_h, -_h]],  # +X
-        ids[1]: [[-_s,  _h,  _h], [-_s, -_h,  _h], [-_s, -_h, -_h], [-_s,  _h, -_h]],  # −X
-        ids[2]: [[-_h,  _s,  _h], [ _h,  _s,  _h], [ _h,  _s, -_h], [-_h,  _s, -_h]],  # +Y
-        ids[3]: [[ _h, -_s,  _h], [-_h, -_s,  _h], [-_h, -_s, -_h], [ _h, -_s, -_h]],  # −Y
-    }
-    R = _yaw_about_z(yaw_deg)
-    out: dict[int, np.ndarray] = {}
-    for mid, pts in base.items():
-        p = (R @ np.asarray(pts, dtype=np.float64).T).T   # yaw about probe axis
-        p[:, 2] += z_centre                               # lift to cube centre height
-        # Sticker rotation: rolling the 3-D corner order models the marker
-        # having been applied to the face at a 90-degree multiple.
-        rot = int(PROBE_FACE_STICKER_ROT.get(mid, 0)) % 4
-        if rot:
-            p = np.roll(p, rot, axis=0)
-        out[mid] = p.astype(np.float32)
-    return out
+def _flag_marker_obj_pts(cx: float, cy: float) -> np.ndarray:
+    """Corners of one marker in the probe frame: TL, TR, BR, BL (ArUco order)."""
+    h = PROBE_MARKER_MM / 2.0
+    return np.array([[cx - h, cy + h, 0.0],
+                     [cx + h, cy + h, 0.0],
+                     [cx + h, cy - h, 0.0],
+                     [cx - h, cy - h, 0.0]], dtype=np.float32)
 
 
 # 3-D corners of each marker in PROBE BODY FRAME.
-#   Bottom cube: z range −20..+20 (centre z=0),  IDs 0–3
-#   Top    cube: z range +25..+65 (centre z=+45), IDs 4–7
-PROBE_FACE_OBJ_PTS: dict[int, np.ndarray] = {
-    **_cube_face_obj_pts(0.0, PROBE_CUBE_BOTTOM_YAW_DEG, PROBE_BOTTOM_FACE_ORDER),
-    **_cube_face_obj_pts(_g,  PROBE_CUBE_TOP_YAW_DEG,    PROBE_TOP_FACE_ORDER),
+PROBE_MARKER_OBJ_PTS: dict[int, np.ndarray] = {
+    mid: _flag_marker_obj_pts(cx, cy)
+    for mid, (cx, cy) in PROBE_MARKER_CENTRES.items()
 }
 
-# K-wire endpoints in probe body frame
-ROD_BASE_IN_PROBE = np.array([0.0, 0.0, -_s              ], np.float32)  # bottom face of bottom cube
-ROD_TIP_IN_PROBE  = np.array([0.0, 0.0, -_s - ROD_LENGTH_MM], np.float32)  # 100 mm below
+# Rod (K-wire) in the probe body frame. It runs along -Y, 6.85 mm behind the
+# marker surface. The base is where it leaves the front edge of the flag.
+KWIRE_EXPOSED_MM         = 100.0   # flag edge to tip, from the CAD model
+ROD_BASE_IN_PROBE        = np.array([0.0, -65.7, -6.85], np.float32)
+ROD_TIP_NOMINAL_IN_PROBE = ROD_BASE_IN_PROBE - np.array(
+    [0.0, KWIRE_EXPOSED_MM, 0.0], np.float32)
+
+# Measured tip position, written by tools/calibrate_probe_tip.py. Until that
+# file exists the CAD tip above is used. Delete the file to return to the CAD
+# value, and repeat the calibration whenever the K-wire is moved or replaced.
+PROBE_TIP_PATH = Path(__file__).resolve().parent / "data" / "probe_tip.json"
+
+
+def _load_probe_tip() -> tuple[np.ndarray, bool]:
+    """Return (tip in probe frame, True if it came from pivot calibration)."""
+    if not PROBE_TIP_PATH.exists():
+        return ROD_TIP_NOMINAL_IN_PROBE.copy(), False
+    try:
+        data = json.loads(PROBE_TIP_PATH.read_text(encoding="utf-8"))
+        tip = np.array(data["rod_tip_in_probe"], dtype=np.float32)
+        if tip.shape != (3,) or not np.all(np.isfinite(tip)):
+            raise ValueError("rod_tip_in_probe must be three finite numbers")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{PROBE_TIP_PATH} is not a valid tip calibration ({exc}). "
+            f"Delete it and calibrate the probe tip again.") from exc
+    return tip, True
+
+
+ROD_TIP_IN_PROBE, PROBE_TIP_CALIBRATED = _load_probe_tip()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Camera setup
@@ -446,7 +383,11 @@ assert abs(np.linalg.det(BOARD_TO_SPINE[:3, :3]) - 1.0) < 1e-9, \
 # ─────────────────────────────────────────────────────────────────────────────
 
 MIN_CHARUCO_CORNERS  = 6     # minimum corners for a valid board pose estimate
-MIN_PROBE_MARKERS    = 1     # minimum ArUco faces to attempt probe pose estimate
+MIN_PROBE_MARKERS    = 2     # minimum flag markers for a probe pose. One 30 mm
+                             # marker alone puts the tip, 166 mm away, off by
+                             # centimetres when the flag faces the camera.
+PROBE_RMS_WARN_PX    = 2.0   # above this the probe fit is suspect: warped flag,
+                             # wrong print scale or poor camera intrinsics
 SMOOTHING_ALPHA      = 0.4   # exponential smoothing for tip position (0=frozen, 1=raw)
 UPDATE_INTERVAL_MS   = 200   # UI refresh interval (5 Hz)
 

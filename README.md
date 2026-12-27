@@ -1,8 +1,8 @@
 # FluoroSim 2.0 — gVXR Synthetic Fluoroscopy Navigation
 
 Radiation-free pedicle screw placement training. Synthetic AP + lateral X-ray
-images are generated directly from CAD/STL using **gVXR**, with a two-cube
-ArUco probe tracked by two webcams and overlaid in real time.
+images are generated directly from CAD/STL using **gVXR**, with a flat
+five-marker ArUco probe flag tracked by two webcams and overlaid in real time.
 
 No real fluoroscopy. No DLT calibration. No image-intensifier distortion. The
 entire coordinate chain is defined in CAD, so every projection is exact.
@@ -96,22 +96,38 @@ python main.py
 
 ---
 
-## Probe design (two stacked cubes)
+## Probe design (flat five-marker flag, v3)
 
-- Two **40 mm cubes**, 5 mm spacer, 45 mm centre-to-centre pitch
-- **32 mm** ArUco markers (DICT_4X4_50), one per side face, 4 faces per cube
-- Bottom cube: IDs 0–3. Top cube: IDs 4–7.
-- **100 mm K-wire** collinear with the probe axis, exiting the bottom cube's
-  −Z face, tip 120 mm below the bottom-cube centre.
+- One flat flag with five **30 mm** ArUco markers (DICT_4X4_50): corners
+  10 (top left), 11 (top right), 12 (bottom left), 13 (bottom right), 85 mm
+  apart, and 14 in the centre.
+- Probe frame: origin at the centre of marker 14 on the printed surface, +X
+  right, +Y toward the handle, +Z out of the markers.
+- The **K-wire** runs along −Y, 6.85 mm behind the marker surface. The CAD tip
+  is (0, −165.7, −6.85) mm, with 100 mm exposed beyond the front edge of the flag.
 
-**Gluing rule:** Hold the probe handle-up / tip-down. The bottom edge of every
-marker faces the K-wire tip. Both cubes oriented identically. Print cubes in
-white PETG so the cube face itself serves as the ArUco quiet zone.
+All visible markers are solved together as one rigid board. At least two must
+be visible. Any side of the flag that is hidden costs accuracy, and so does
+holding it exactly face-on to a camera: aim it between the two cameras.
 
-Fusing all visible faces from both cubes in a single solvePnP (plus VVS
-refinement) gives far stronger angular constraints than any single face. Two
-cameras at ~45° oblique (corner-on, each seeing two adjacent faces per cube)
-constrain the pose best.
+### Tip calibration
+
+The CAD tip is only an assumption about how the probe was assembled. Launcher
+step 5 (or `tools/calibrate_probe_tip.py`) measures the real one:
+
+1. Fix a block with a 1 mm dimple where both cameras see the flag. The platform
+   hole does not work, because it stops the wire from tilting.
+2. Rest the tip in the dimple (it must be pointed or rounded, not flat) without
+   pressing, so that the rod does not bend. Tilt the handle 20–30° left-right and
+   toward-away, pausing briefly at each angle. Poses are captured automatically.
+3. Press ENTER at about 40 poses per camera.
+
+The tip is saved to `data/probe_tip.json` and loaded at start-up. Repeat this
+whenever the K-wire is moved or replaced. The trajectory runs from the CAD
+position where the wire leaves the front edge of the flag to the measured tip.
+
+Calibrate the cameras first: wrong intrinsics give a wrong tip. In a good
+calibration `fx` and `fy` agree within about 3 %.
 
 ---
 
@@ -123,7 +139,8 @@ main.py                   Entry point
 
 core/
   camera.py               Threaded webcam capture + intrinsic I/O
-  markers.py              BoardTracker + ProbeTracker (ChArUco + two-cube)
+  markers.py              BoardTracker + ProbeTracker (ChArUco + probe flag)
+  pivot.py                Pivot calibration maths (K-wire tip)
   navigation.py           Dual-camera pose fusion → world-space tip/base
   xray_sim.py             gVXR wrapper: render + analytic overlay + snapshot
 
@@ -133,11 +150,14 @@ ui/
 tools/
   test_gvxr.py            gVXR install + render verification
   calibrate_intrinsics.py Checkerboard intrinsic calibration
+  calibrate_probe_tip.py  Pivot calibration of the K-wire tip
   make_probe_sheet.py     A4 marker sheet with round-trip self-check
+  test_probe_flag.py      Synthetic test of flag tracking + tip calibration
 
 models/                   spine.stl, platform.stl  (your CAD exports)
 data/
   intrinsics/             cam0.npz, cam1.npz  (saved calibration)
+  probe_tip.json          Measured K-wire tip (after tip calibration)
 ```
 
 ---
@@ -169,7 +189,7 @@ On Windows/Anaconda set `GVXR_CONTEXT = "OPENGL"`; on a headless Linux box use
 | Source | Contribution |
 |--------|-------------|
 | Spine hard-stop play | ≤ 1 mm (consistent, could be zeroed in CAD) |
-| Probe reprojection (two-cube, dual-cam) | target < 15 px → ~ sub-mm tip |
+| Probe reprojection (flag, dual-cam) | target < 2 px |
 | CAD-defined transforms | exact |
 | **Total target** | **< 5 mm, < 5°** |
 

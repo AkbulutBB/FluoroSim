@@ -1,9 +1,9 @@
 """
-tools/make_probe_sheet.py — Print-scale ArUco marker sheet for the two-cube probe.
+tools/make_probe_sheet.py — Print-scale ArUco marker sheet for the probe flag.
 
-Generates an A4 PNG/PDF containing the 8 cube-face markers (IDs 0–7) at the
-exact printed size from config.py (MARKER_SIZE_MM), each with its ID label and
-a quiet-zone border. Includes a 50 mm scale bar so you can verify your printer
+Generates an A4 PNG/PDF containing the five flag markers (IDs 10–14) at the
+exact printed size from config.py (PROBE_MARKER_MM), each with its ID label and
+a quiet zone. The thin outline is the 40 mm cut line. Includes a 50 mm scale bar so you can verify your printer
 is not rescaling.
 
 A round-trip self-check re-detects every generated marker to confirm IDs are
@@ -16,10 +16,10 @@ Usage
 
 Gluing rule (matches config geometry)
 -------------------------------------
-    Hold probe handle-up / tip-down.
-    Bottom edge of every marker faces the K-wire tip.
-    Both cubes oriented identically.
-    Bottom cube = IDs 0–3, top cube = IDs 4–7.
+    Hold the flag handle-up / tip-down, sticker pockets facing you.
+    Every marker is upright: its label edge points to the K-wire tip.
+    10 = top left, 11 = top right, 14 = centre,
+    12 = bottom left, 13 = bottom right.
 """
 
 import argparse
@@ -51,8 +51,8 @@ def build_sheet(dpi: int) -> np.ndarray:
     H = mm_to_px(A4_MM[1], dpi)
     sheet = np.full((H, W), 255, np.uint8)
 
-    marker_px = mm_to_px(cfg.MARKER_SIZE_MM, dpi)
-    quiet_px  = mm_to_px(4.0, dpi)            # 4 mm quiet zone
+    marker_px = mm_to_px(cfg.PROBE_MARKER_MM, dpi)
+    quiet_px  = mm_to_px(5.0, dpi)            # 5 mm quiet zone → 40 mm sticker
     cell      = marker_px + 2 * quiet_px
     label_px  = mm_to_px(8.0, dpi)
 
@@ -61,12 +61,12 @@ def build_sheet(dpi: int) -> np.ndarray:
     gap      = mm_to_px(10.0, dpi)
 
     cols = 2
-    face_names = {0:"BOT +X",1:"BOT -X",2:"BOT +Y",3:"BOT -Y",
-                  4:"TOP +X",5:"TOP -X",6:"TOP +Y",7:"TOP -Y"}
+    names = {10: "top left", 11: "top right", 12: "bottom left",
+             13: "bottom right", 14: "centre"}
 
-    for mid in range(8):
-        r = mid // cols
-        c = mid % cols
+    for i, mid in enumerate(cfg.PROBE_MARKER_OBJ_PTS):
+        r = i // cols
+        c = i % cols
         x0 = margin_x + c * (cell + gap)
         y0 = margin_y + r * (cell + label_px + gap)
 
@@ -77,7 +77,7 @@ def build_sheet(dpi: int) -> np.ndarray:
               x0 + quiet_px : x0 + quiet_px + marker_px] = marker
 
         # Label
-        cv2.putText(sheet, f"ID {mid}  ({face_names[mid]})",
+        cv2.putText(sheet, f"ID {mid}  ({names[mid]})",
                     (x0, y0 + cell + mm_to_px(6.0, dpi)),
                     cv2.FONT_HERSHEY_SIMPLEX, dpi / 300.0 * 0.7, 0, 2, cv2.LINE_AA)
 
@@ -95,8 +95,8 @@ def build_sheet(dpi: int) -> np.ndarray:
 
     # Header
     cv2.putText(sheet,
-                f"FluoroSim probe markers — {cfg.MARKER_SIZE_MM:.0f}mm on "
-                f"{cfg.CUBE_SIDE_MM:.0f}mm cubes (DICT_4X4_50)",
+                f"FluoroSim probe flag markers, {cfg.PROBE_MARKER_MM:.0f} mm "
+                f"(DICT_4X4_50)",
                 (margin_x, mm_to_px(12.0, dpi)),
                 cv2.FONT_HERSHEY_SIMPLEX, dpi / 300.0 * 0.65, 0, 2, cv2.LINE_AA)
 
@@ -107,9 +107,9 @@ def self_check(dpi: int) -> bool:
     """Re-detect every generated marker to confirm IDs round-trip correctly."""
     params   = cv2.aruco.DetectorParameters()
     detector = cv2.aruco.ArucoDetector(cfg.ARUCO_PROBE_DICT, params)
-    marker_px = mm_to_px(cfg.MARKER_SIZE_MM, dpi)
+    marker_px = mm_to_px(cfg.PROBE_MARKER_MM, dpi)
     all_ok = True
-    for mid in range(8):
+    for mid in cfg.PROBE_MARKER_OBJ_PTS:
         img = generate_marker(mid, marker_px)
         padded = cv2.copyMakeBorder(img, 40, 40, 40, 40,
                                     cv2.BORDER_CONSTANT, value=255)
@@ -130,7 +130,7 @@ def main():
     if not self_check(args.dpi):
         print("WARNING: round-trip detection failed for one or more markers.")
     else:
-        print("  All 8 markers detected correctly.")
+        print("  All 5 markers detected correctly.")
 
     sheet = build_sheet(args.dpi)
 

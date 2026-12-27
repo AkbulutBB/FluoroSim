@@ -6,10 +6,9 @@ Two trackers
 BoardTracker : estimates the ChArUco board pose (board → camera) for each
                camera. The board is the fixed reference frame on the platform.
 
-ProbeTracker : estimates the two-cube probe pose (probe → camera) by fusing
-               all visible cube-face markers in a single solvePnP. Fusing
-               every visible face from both cubes gives far stronger angular
-               constraints than a single-face solve.
+ProbeTracker : estimates the probe flag pose (probe → camera). The five flag
+               markers are one rigid board, so the corners of every visible
+               marker go into a single solve.
 
 Coordinate frames (all in mm)
 -----------------------------
@@ -134,16 +133,16 @@ class BoardTracker:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Probe (two-cube) tracker
+# Probe (five-marker flag) tracker
 # ─────────────────────────────────────────────────────────────────────────────
 
 @dataclass
 class ProbePose:
-    """Two-cube probe pose in camera frame, plus derived K-wire geometry."""
+    """Probe flag pose in camera frame, plus derived K-wire geometry."""
     rvec:  np.ndarray
     tvec:  np.ndarray
     R:     np.ndarray
-    n_faces: int                # number of marker faces fused
+    n_markers: int              # number of flag markers used
     rms_reproj: float           # reprojection RMS error (px)
     tip_cam:  np.ndarray        # K-wire tip in camera frame (mm)
     base_cam: np.ndarray        # K-wire base in camera frame (mm)
@@ -155,8 +154,8 @@ class ProbePose:
 
 class ProbeTracker:
     """
-    Detects two-cube ArUco markers (IDs 0–7) and fuses all visible faces
-    into a single robust probe pose via multi-point solvePnP.
+    Detects the flag markers (cfg.PROBE_MARKER_OBJ_PTS) and solves one probe
+    pose from the corners of all visible markers together.
     """
 
     def __init__(self):
@@ -172,7 +171,7 @@ class ProbeTracker:
     def estimate(
         self, frame: np.ndarray, cam_mtx: np.ndarray, dist: np.ndarray
     ) -> Optional[ProbePose]:
-        """Fuse all visible probe faces into one pose. None if none seen."""
+        """Pose from all visible flag markers. None if too few are seen."""
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         corners, ids, _ = self._detector.detectMarkers(gray)
 
@@ -181,42 +180,25 @@ class ProbeTracker:
 
         obj_all: list[np.ndarray] = []
         img_all: list[np.ndarray] = []
-        n_faces = 0
+        n_markers = 0
         for i, mid in enumerate(ids.flatten()):
             mid = int(mid)
-            if mid not in cfg.PROBE_FACE_OBJ_PTS:
+            if mid not in cfg.PROBE_MARKER_OBJ_PTS:
                 continue
-            obj_all.append(cfg.PROBE_FACE_OBJ_PTS[mid])
+            obj_all.append(cfg.PROBE_MARKER_OBJ_PTS[mid])
             img_all.append(corners[i][0].astype(np.float32))
-            n_faces += 1
+            n_markers += 1
 
-        if n_faces < cfg.MIN_PROBE_MARKERS:
+        if n_markers < cfg.MIN_PROBE_MARKERS:
             return None
 
         obj_pts = np.concatenate(obj_all, axis=0).reshape(-1, 3).astype(np.float32)
         img_pts = np.concatenate(img_all, axis=0).reshape(-1, 2).astype(np.float32)
 
-        # Single-face → IPPE_SQUARE; multi-face → iterative refinement
-        if n_faces == 1:
-            ok, rvec, tvec = cv2.solvePnP(
-                obj_pts, img_pts, cam_mtx, dist,
-                flags=cv2.SOLVEPNP_IPPE_SQUARE,
-            )
-        else:
-            ok, rvec, tvec = cv2.solvePnP(
-                obj_pts, img_pts, cam_mtx, dist,
-                flags=cv2.SOLVEPNP_ITERATIVE,
-            )
-        if not ok:
+        solved = self._solve_planar(obj_pts, img_pts, cam_mtx, dist)
+        if solved is None:
             return None
-
-        # Refine with VVS for sub-pixel accuracy when multiple faces present
-        if n_faces >= 2:
-            rvec, tvec = cv2.solvePnPRefineVVS(
-                obj_pts, img_pts, cam_mtx, dist, rvec, tvec
-            )
-
-        rms = self._reprojection_rms(obj_pts, img_pts, rvec, tvec, cam_mtx, dist)
+        rvec, tvec, rms = solved
         R, _ = cv2.Rodrigues(rvec)
 
         tip_cam  = (R @ cfg.ROD_TIP_IN_PROBE.reshape(3, 1)  + tvec).flatten()
@@ -224,9 +206,32 @@ class ProbeTracker:
 
         return ProbePose(
             rvec=rvec, tvec=tvec, R=R,
-            n_faces=n_faces, rms_reproj=rms,
+            n_markers=n_markers, rms_reproj=rms,
             tip_cam=tip_cam, base_cam=base_cam,
         )
+
+    @classmethod
+    def _solve_planar(cls, obj_pts, img_pts, cam_mtx, dist):
+        """
+        Return (rvec, tvec, rms) for a flat target, or None.
+
+        A flat target seen in perspective has two candidate poses that mirror
+        each other's tilt. IPPE returns both. Each is refined, and the one with
+        the lower reprojection error is kept.
+        """
+        n, rvecs, tvecs, _ = cv2.solvePnPGeneric(
+            obj_pts, img_pts, cam_mtx, dist, flags=cv2.SOLVEPNP_IPPE)
+        best = None
+        for rvec, tvec in zip(rvecs[:n], tvecs[:n]):
+            rvec, tvec = cv2.solvePnPRefineLM(
+                obj_pts, img_pts, cam_mtx, dist, rvec, tvec)
+            if not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+                continue
+            rms = cls._reprojection_rms(
+                obj_pts, img_pts, rvec, tvec, cam_mtx, dist)
+            if best is None or rms < best[2]:
+                best = (rvec, tvec, rms)
+        return best
 
     @staticmethod
     def _reprojection_rms(obj_pts, img_pts, rvec, tvec, cam_mtx, dist) -> float:
@@ -247,7 +252,7 @@ class ProbeTracker:
             cv2.aruco.drawDetectedMarkers(out, corners, ids)
 
         if pose is None:
-            cv2.putText(out, "No probe", (16, 64),
+            cv2.putText(out, f"No probe (needs {cfg.MIN_PROBE_MARKERS}+ markers)", (16, 64),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 80, 255), 2)
             return out
 
@@ -275,7 +280,7 @@ class ProbeTracker:
             cv2.putText(out, "Probe pose unstable", (16, 88),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 80, 255), 2)
 
-        col = (80, 220, 80) if pose.rms_reproj < 15 else (0, 140, 255)
-        cv2.putText(out, f"Probe: {pose.n_faces} faces  RMS {pose.rms_reproj:.1f}px",
+        col = (80, 220, 80) if pose.rms_reproj < cfg.PROBE_RMS_WARN_PX else (0, 140, 255)
+        cv2.putText(out, f"Probe: {pose.n_markers} markers  RMS {pose.rms_reproj:.1f}px",
                     (16, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
         return out
