@@ -295,6 +295,7 @@ class FluoroSimApp:
                 f"reproj {fused.mean_rms:.1f}px, "
                 f"tip ({fused.tip_world[0]:.0f}, {fused.tip_world[1]:.0f}, "
                 f"{fused.tip_world[2]:.0f}) mm"
+                + ("" if cfg.PROBE_TIP_CALIBRATED else ", CAD tip (not calibrated)")
             )
         elif self._ap_bg is not None:
             self._status.set("Tracking — probe not visible to both board + probe cameras.")

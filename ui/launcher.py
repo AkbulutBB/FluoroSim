@@ -11,7 +11,8 @@ Steps
   2. Detect cameras          → scan device indices, assign A / B
   3. Calibrate Camera A      → checkerboard intrinsics → cam0.npz
   4. Calibrate Camera B      → checkerboard intrinsics → cam1.npz
-  5. Generate probe sheet    → A4 PDF of the 8 markers
+  5. Calibrate probe tip     → pivot calibration → data/probe_tip.json
+  6. Generate probe sheet    → A4 PDF of the 5 flag markers
   ───────────────────────────────────────────────────────────
   [ Launch Navigation ]      (enabled when 1–4 are green)
 """
@@ -80,7 +81,7 @@ class LauncherWindow:
         self._root = root
         root.title(f"{cfg.APP_TITLE} — Setup")
         root.configure(bg=COL_BG)
-        root.geometry("680x560")
+        root.geometry("680x640")
 
         self._cameras: list[int] = []
         self._dev_a: Optional[int] = None
@@ -123,9 +124,13 @@ class LauncherWindow:
             "Checkerboard intrinsic calibration → cam1.npz",
             "Calibrate", lambda: self._do_calibrate("B"))
 
+        self._row_tip = StepRow(
+            body, 5, "Calibrate probe tip",
+            "", "Calibrate", self._do_calibrate_tip)
+
         self._row_sheet = StepRow(
-            body, 5, "Generate probe marker sheet",
-            "Optional — A4 PDF of the 8 cube markers, print at 100% scale.",
+            body, 6, "Generate probe marker sheet",
+            "Optional — A4 PDF of the 5 flag markers, print at 100% scale.",
             "Save PDF", self._do_probe_sheet)
 
         # Launch bar
@@ -153,6 +158,12 @@ class LauncherWindow:
             "Calibrated ✓" if a_ok else "Checkerboard intrinsic calibration → cam0.npz")
         self._row_calB.set_status("ok" if b_ok else "bad",
             "Calibrated ✓" if b_ok else "Checkerboard intrinsic calibration → cam1.npz")
+
+        # Probe tip: navigation runs on the CAD tip, so this does not gate launch.
+        self._row_tip.set_status(
+            "ok" if cfg.PROBE_TIP_CALIBRATED else "bad",
+            "Calibrated ✓" if cfg.PROBE_TIP_CALIBRATED
+            else "Using the CAD tip. Pivot the K-wire in a dimple to measure the real one.")
 
         cams_ok = self._dev_a is not None and self._dev_b is not None
         if cams_ok and a_ok and b_ok:
@@ -264,7 +275,38 @@ class LauncherWindow:
 
         threading.Thread(target=work, daemon=True).start()
 
-    # ── Step 5: probe sheet ───────────────────────────────────────────
+    # ── Step 5: probe tip ─────────────────────────────────────────────
+
+    def _do_calibrate_tip(self):
+        if self._dev_a is None or self._dev_b is None:
+            messagebox.showinfo("Detect cameras first",
+                                "Run step 2 (Detect cameras) before calibrating.")
+            return
+        if (load_intrinsics(cfg.INTRINSICS_PATH_0) is None
+                or load_intrinsics(cfg.INTRINSICS_PATH_1) is None):
+            messagebox.showinfo("Calibrate cameras first",
+                                "Run steps 3 and 4 before calibrating the tip.")
+            return
+
+        cameras = [("Camera A", self._dev_a, cfg.INTRINSICS_PATH_0),
+                   ("Camera B", self._dev_b, cfg.INTRINSICS_PATH_1)]
+        self._row_tip.set_status("warn", "Calibrating… (OpenCV window)")
+        self._root.update_idletasks()
+
+        def work():
+            from tools.calibrate_probe_tip import TipCalibrationSession
+            result = TipCalibrationSession(cameras).run()
+            def done():
+                self._refresh_all_status()
+                if result is not None:
+                    self._row_tip.set_status(
+                        "ok", f"Calibrated ✓  (residual {result.rms_mm:.2f} mm, "
+                              f"{result.n_used} poses)")
+            self._root.after(0, done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ── Step 6: probe sheet ───────────────────────────────────────────
 
     def _do_probe_sheet(self):
         out = filedialog.asksaveasfilename(
