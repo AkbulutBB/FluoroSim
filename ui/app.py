@@ -18,7 +18,9 @@ Live loop (5 Hz):
 from __future__ import annotations
 
 import logging
+import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk, messagebox
 from typing import Optional
 
@@ -33,6 +35,8 @@ from core.navigation import NavigationEngine
 from core.xray_sim import XRaySimulator, GVXR_AVAILABLE
 
 logger = logging.getLogger(__name__)
+
+SNAPSHOT_DIR = Path("outputs/snapshots")
 
 
 class FluoroSimApp:
@@ -199,7 +203,8 @@ class FluoroSimApp:
             return
         self._show(self._lbl_ap,  self._ap_bg)
         self._show(self._lbl_lat, self._lat_bg)
-        self._status.set("Background ready. Start tracking to overlay the probe.")
+        self._status.set(f"Background ready: {self._sim.spine_model}. "
+                         "Start tracking to overlay the probe.")
 
     def _on_align_views(self):
         """Lock AP + lateral to the current probe trajectory (defines the
@@ -226,7 +231,8 @@ class FluoroSimApp:
                          "lateral shows the full trajectory.")
 
     def _on_snapshot(self):
-        """Render photorealistic AP+LAT with the K-wire as an actual cylinder."""
+        """Render photorealistic AP+LAT with the K-wire as an actual cylinder,
+        save the pair and show it in its own window."""
         if not (self._sim_ready and self._running):
             messagebox.showinfo(
                 "Snapshot",
@@ -240,13 +246,23 @@ class FluoroSimApp:
         self._status.set("Rendering photorealistic snapshot…")
         self._root.update_idletasks()
         ap, lat = self._sim.render_snapshot_with_probe(pose.tip_world, pose.base_world)
-        if ap is not None:
-            self._show(self._lbl_ap,  ap)
-            self._show(self._lbl_lat, lat)
-        # Restore fast-overlay background afterwards
-        self._sim.invalidate_background()
-        self._ap_bg, self._lat_bg = self._sim.render_background()
-        self._status.set("Snapshot complete.")
+        if ap is None:
+            self._status.set("Snapshot failed.")
+            return
+
+        # The live loop redraws the main panels, so the snapshot needs its own
+        # window to stay visible.
+        SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        stem = SNAPSHOT_DIR / time.strftime("%Y%m%d_%H%M%S")
+        saved = (cv2.imwrite(f"{stem}_ap.png", ap)
+                 and cv2.imwrite(f"{stem}_lat.png", lat))
+        win = tk.Toplevel(self._root, bg="#1e1e1e")
+        win.title("Snapshot (AP left, lateral right): "
+                  + (f"{stem}_ap.png / _lat.png" if saved else "NOT SAVED"))
+        for img in (ap, lat):
+            label = tk.Label(win, bg="black")
+            label.pack(side=tk.LEFT, padx=4, pady=4)
+            self._show(label, img)
 
     # ── Live loop ─────────────────────────────────────────────────────
 

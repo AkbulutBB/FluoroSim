@@ -232,6 +232,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # No sys.exit(): Spyder shows SystemExit as an exception (see
-    # calibrate_probe_yaw.py). This script is meant to be F5-runnable.
+    # No sys.exit(): Spyder shows SystemExit as an exception.
+    # This script is meant to be F5-runnable.
     main()

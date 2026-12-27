@@ -160,6 +160,13 @@ GVXR_CONTEXT = "OPENGL"
 SPINE_STL_PATH    = "models/spine.stl"
 PLATFORM_STL_PATH = ""           # set to "models/platform.stl" if available
 
+# Hollowed spine: cortical shell + trabecular core, both written by
+# tools/stl_xray_preview.py (split_shell_core()). While both files exist they
+# are rendered INSTEAD of SPINE_STL_PATH, so after changing the spine STL run
+# that script again. Set both to "" to render the solid SPINE_STL_PATH.
+SPINE_SHELL_STL_PATH = "tools/outputs/stl_preview/spine_shell.stl"
+SPINE_CORE_STL_PATH  = "tools/outputs/stl_preview/spine_core.stl"
+
 # ── Baseplate clipping ───────────────────────────────────────────────────────
 # spine.stl includes the mounting baseplate, which renders as a bright bar/slab
 # and is not anatomy the trainee should see. Clip it off exactly the way
