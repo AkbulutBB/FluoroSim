@@ -104,7 +104,7 @@ python main.py
 - Probe frame: origin at the centre of marker 14 on the printed surface, +X
   right, +Y toward the handle, +Z out of the markers.
 - The **K-wire** runs along −Y, 6.85 mm behind the marker surface. The CAD tip
-  is (0, −173.7, −6.85) mm, assuming 100 mm of exposed wire.
+  is (0, −165.7, −6.85) mm, with 100 mm exposed beyond the front edge of the flag.
 
 All visible markers are solved together as one rigid board. At least two must
 be visible. Any side of the flag that is hidden costs accuracy, and so does
@@ -117,13 +117,14 @@ step 5 (or `tools/calibrate_probe_tip.py`) measures the real one:
 
 1. Fix a block with a 1 mm dimple where both cameras see the flag. The platform
    hole does not work, because it stops the wire from tilting.
-2. Rest the tip in the dimple and tilt the handle 20–30° left-right and
+2. Rest the tip in the dimple (it must be pointed or rounded, not flat) without
+   pressing, so that the rod does not bend. Tilt the handle 20–30° left-right and
    toward-away, pausing briefly at each angle. Poses are captured automatically.
 3. Press ENTER at about 40 poses per camera.
 
 The tip is saved to `data/probe_tip.json` and loaded at start-up. Repeat this
 whenever the K-wire is moved or replaced. The trajectory runs from the CAD
-position of the nose, where the wire leaves the print, to the measured tip.
+position where the wire leaves the front edge of the flag to the measured tip.
 
 Calibrate the cameras first: wrong intrinsics give a wrong tip. In a good
 calibration `fx` and `fy` agree within about 3 %.

@@ -62,8 +62,8 @@ CHARUCO_MARKER_MM   = 13.5   # printed ArUco marker size inside each square
 #            /   \
 #        12 ─────── 13        K-wire side
 #
-# Source: probe_flag_v3_geometry.json from the CAD model. If the flag is
-# redesigned, change the numbers here and nowhere else.
+# Source: the Fusion model FluoroSimProjec.step (27 Dec 2026). If the flag or
+# the rod is redesigned, change the numbers here and nowhere else.
 
 PROBE_MARKER_MM = 30.0    # printed black square, side length
 PROBE_PITCH_MM  = 85.0    # centre-to-centre spacing of the corner markers
@@ -93,10 +93,10 @@ PROBE_MARKER_OBJ_PTS: dict[int, np.ndarray] = {
     for mid, (cx, cy) in PROBE_MARKER_CENTRES.items()
 }
 
-# K-wire in the probe body frame. The wire runs along -Y, 6.85 mm behind the
-# marker surface. The base is where it leaves the printed nose.
-KWIRE_EXPOSED_MM         = 100.0   # nose to tip (assumed; measure on the build)
-ROD_BASE_IN_PROBE        = np.array([0.0, -73.7, -6.85], np.float32)
+# Rod (K-wire) in the probe body frame. It runs along -Y, 6.85 mm behind the
+# marker surface. The base is where it leaves the front edge of the flag.
+KWIRE_EXPOSED_MM         = 100.0   # flag edge to tip, from the CAD model
+ROD_BASE_IN_PROBE        = np.array([0.0, -65.7, -6.85], np.float32)
 ROD_TIP_NOMINAL_IN_PROBE = ROD_BASE_IN_PROBE - np.array(
     [0.0, KWIRE_EXPOSED_MM, 0.0], np.float32)
 
@@ -384,7 +384,7 @@ assert abs(np.linalg.det(BOARD_TO_SPINE[:3, :3]) - 1.0) < 1e-9, \
 
 MIN_CHARUCO_CORNERS  = 6     # minimum corners for a valid board pose estimate
 MIN_PROBE_MARKERS    = 2     # minimum flag markers for a probe pose. One 30 mm
-                             # marker alone puts the tip, 174 mm away, off by
+                             # marker alone puts the tip, 166 mm away, off by
                              # centimetres when the flag faces the camera.
 PROBE_RMS_WARN_PX    = 2.0   # above this the probe fit is suspect: warped flag,
                              # wrong print scale or poor camera intrinsics

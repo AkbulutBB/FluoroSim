@@ -11,7 +11,8 @@ How
 ---
 1. Fix a block with a small dimple (about 1 mm deep) where both cameras see the
    flag. Do not use the platform hole: it stops the wire from tilting.
-2. Rest the K-wire tip in the dimple and keep it there throughout.
+2. Rest the K-wire tip in the dimple and keep it there throughout. The tip must
+   be pointed or rounded. Do not press: a bent rod gives a wrong tip.
 3. Slowly tilt the handle about 20-30 degrees left-right and toward-away, with
    the markers facing the cameras. Poses are captured automatically whenever
    the probe is still, so pause briefly at each new angle.
