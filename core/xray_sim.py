@@ -321,7 +321,7 @@ class VirtualCArm:
         v_mm  = float(np.dot(delta, self._up_ortho))
         cx, cy = self.n_pixels[0] / 2.0, self.n_pixels[1] / 2.0
         col = int(round(cx + u_mm / self.pixel_size_mm))
-        row = int(round(cy - v_mm / self.pixel_size_mm))   # image Y flipped
+        row = int(round(cy + v_mm / self.pixel_size_mm))   # gVXR row 0 is the -up edge
         if 0 <= col < self.n_pixels[0] and 0 <= row < self.n_pixels[1]:
             return (col, row)
         return None
@@ -352,7 +352,7 @@ class VirtualCArm:
         v_mm  = float(np.dot(delta, self._up_ortho))
         cx, cy = self.n_pixels[0] / 2.0, self.n_pixels[1] / 2.0
         col = int(round(cx + u_mm / self.pixel_size_mm))
-        row = int(round(cy - v_mm / self.pixel_size_mm))   # image Y flipped
+        row = int(round(cy + v_mm / self.pixel_size_mm))   # gVXR row 0 is the -up edge
         return (col, row)
 
     def project_ray(
