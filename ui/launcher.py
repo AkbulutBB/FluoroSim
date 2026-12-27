@@ -9,8 +9,8 @@ Steps
 -----
   1. Verify gVXR              → renders a test image
   2. Detect cameras          → scan device indices, assign A / B
-  3. Calibrate Camera A      → checkerboard intrinsics → cam0.npz
-  4. Calibrate Camera B      → checkerboard intrinsics → cam1.npz
+  3. Calibrate Camera A      → ChArUco board intrinsics → cam0.npz
+  4. Calibrate Camera B      → ChArUco board intrinsics → cam1.npz
   5. Calibrate probe tip     → pivot calibration → data/probe_tip.json
   6. Generate probe sheet    → A4 PDF of the 5 flag markers
   ───────────────────────────────────────────────────────────
@@ -116,12 +116,12 @@ class LauncherWindow:
 
         self._row_calA = StepRow(
             body, 3, "Calibrate Camera A",
-            "Checkerboard intrinsic calibration → cam0.npz",
+            "Uses the ChArUco platform board, tilted to varied angles → cam0.npz",
             "Calibrate", lambda: self._do_calibrate("A"))
 
         self._row_calB = StepRow(
             body, 4, "Calibrate Camera B",
-            "Checkerboard intrinsic calibration → cam1.npz",
+            "Uses the ChArUco platform board, tilted to varied angles → cam1.npz",
             "Calibrate", lambda: self._do_calibrate("B"))
 
         self._row_tip = StepRow(
@@ -155,9 +155,9 @@ class LauncherWindow:
         a_ok = load_intrinsics(cfg.INTRINSICS_PATH_0) is not None
         b_ok = load_intrinsics(cfg.INTRINSICS_PATH_1) is not None
         self._row_calA.set_status("ok" if a_ok else "bad",
-            "Calibrated ✓" if a_ok else "Checkerboard intrinsic calibration → cam0.npz")
+            "Calibrated ✓" if a_ok else "Uses the ChArUco platform board, tilted to varied angles → cam0.npz")
         self._row_calB.set_status("ok" if b_ok else "bad",
-            "Calibrated ✓" if b_ok else "Checkerboard intrinsic calibration → cam1.npz")
+            "Calibrated ✓" if b_ok else "Uses the ChArUco platform board, tilted to varied angles → cam1.npz")
 
         # Probe tip: navigation runs on the CAD tip, so this does not gate launch.
         self._row_tip.set_status(
