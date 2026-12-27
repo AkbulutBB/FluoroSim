@@ -181,8 +181,8 @@ class LauncherWindow:
         def work():
             from core.xray_sim import XRaySimulator, GVXR_AVAILABLE
             if not GVXR_AVAILABLE:
-                self._root.after(0, lambda: self._row_gvxr.set_status(
-                    "bad", "gVXR not installed — pip install gvxr"))
+                self._row_gvxr.set_status(
+                    "bad", "gVXR not installed — pip install gvxr")
                 return
             sim = XRaySimulator(cfg)
             ok = sim.initialise()
@@ -200,14 +200,16 @@ class LauncherWindow:
             # it would break the navigation window that opens next.
             sim.shutdown()
             if ok:
-                msg = ("X-ray background ready (loaded from cache)." if cached
-                       else "X-ray background rendered and cached.")
+                msg = (f"Ready: {sim.spine_model}, "
+                       + ("loaded from cache." if cached else "rendered and cached."))
             else:
                 msg = "gVXR failed to render — see console log."
-            self._root.after(0, lambda: self._row_gvxr.set_status(
-                "ok" if ok else "bad", msg))
+            self._row_gvxr.set_status("ok" if ok else "bad", msg)
 
-        threading.Thread(target=work, daemon=True).start()
+        # On the Tk thread, not a worker: the OpenGL context only works in the
+        # thread that created it, and the navigation window renders from this
+        # one. The window does not respond for the few seconds this takes.
+        self._root.after(50, work)
 
     # ── Step 2: cameras ───────────────────────────────────────────────
 

@@ -422,12 +422,13 @@ class XRaySimulator:
         # in spine-local coords. Populated during _build_scenegraph(); used for
         # the auto-isocentre when GVXR_ISOCENTER is None.
         self._spine_bounds: Optional[np.ndarray] = None
+        # Which spine model was loaded, for display. Set by _build_scenegraph().
+        self.spine_model = ""
         self._ap:  Optional[VirtualCArm] = None
         self._lat: Optional[VirtualCArm] = None
         self._ap_bg:  Optional[np.ndarray] = None
         self._lat_bg: Optional[np.ndarray] = None
         self._ready           = False
-        self._kwire_in_scene  = False
         # Track all mesh labels registered with the X-ray renderer
         self._registered_meshes: list[str] = []
 
@@ -464,7 +465,7 @@ class XRaySimulator:
                 # attenuation contribution).
                 logger.info("Reusing existing gVXR context.")
                 try:
-                    _gvxr.removePolygonMeshesFromXRayRenderer()
+                    self._clear_scene()
                 except Exception:
                     logger.warning("Could not clear previous meshes from the "
                                    "X-ray renderer — attenuation may be "
@@ -514,7 +515,6 @@ class XRaySimulator:
         happen at most once, at true process exit.
         """
         self._ready = False
-        self._kwire_in_scene = False
 
     @staticmethod
     def destroy_context():
@@ -584,9 +584,13 @@ class XRaySimulator:
             except Exception:
                 logger.warning("Could not read shell bounds for auto-isocentre; "
                                "set GVXR_ISOCENTER explicitly if framing is off.")
+            self.spine_model = "hollowed spine (shell + core)"
             logger.info("Loaded spine as shell+core: %s / %s", shell_path, core_path)
 
         else:
+            if shell_path or core_path:
+                logger.warning("Hollowed spine files not found (%s / %s) — "
+                               "using the solid spine STL.", shell_path, core_path)
             spine_path = Path(cfg.SPINE_STL_PATH)
             if spine_path.exists():
                 # Clip the mounting baseplate off first (spine-local frame,
@@ -600,11 +604,13 @@ class XRaySimulator:
                 )
                 _gvxr.loadMeshFile("spine", str(render_path), "mm")
                 self._spine_bounds = clipped_bounds
+                self.spine_model = f"solid {spine_path.name}"
                 logger.info("Loaded spine STL: %s", render_path)
             else:
                 logger.warning("Spine STL not found (%s) — using cuboid placeholder.", spine_path)
                 _gvxr.makeCuboid("spine", 80, 60, 40, "mm")
                 _gvxr.moveToCentre("spine")
+                self.spine_model = "placeholder block, no spine STL found"
 
             _gvxr.setCompound("spine", cfg.SPINE_MATERIAL_COMPOUND)
             _gvxr.setDensity ("spine", cfg.SPINE_MATERIAL_DENSITY, "g/cm3")
@@ -751,6 +757,31 @@ class XRaySimulator:
         for lbl in self._registered_meshes:
             _gvxr.addPolygonMeshAsOuterSurface(lbl)
 
+    def _clear_scene(self):
+        """Remove every mesh from the X-ray renderer and the scenegraph."""
+        _gvxr.removePolygonMeshesFromXRayRenderer()
+        _gvxr.removePolygonMeshesFromSceneGraph()
+        self._registered_meshes = []
+
+    def _reload_scene(self, kwire=None):
+        """
+        Rebuild the whole scene, with the K-wire if (tip, base, radius) is given.
+
+        A mesh taken out of the X-ray renderer cannot simply be registered
+        again: gVXR then renders an empty image without any error. The meshes
+        have to be loaded again.
+        """
+        self._clear_scene()
+        self._build_scenegraph()
+        if kwire is not None:
+            self._add_kwire(*kwire)
+        self._configure_renderer(self._ap)
+        self._register_all_meshes()
+        if kwire is not None:
+            # Inner, because gVXR keeps only ONE outer surface: registered as
+            # outer, the wire would replace the spine's.
+            _gvxr.addPolygonMeshAsInnerSurface("kwire")
+
     # ── Rendering ────────────────────────────────────────────────────────
 
     # ── Background cache (disk-backed) ───────────────────────────────────
@@ -766,7 +797,12 @@ class XRaySimulator:
         import hashlib
         import json
         cfg = self._cfg
-        spine = Path(getattr(cfg, "SPINE_STL_PATH", ""))
+
+        def _file(name):
+            """(path, mtime) of a configured STL; mtime None if it is absent."""
+            value = getattr(cfg, name, "") or ""
+            p = Path(value)
+            return [value, p.stat().st_mtime if value and p.exists() else None]
 
         def _lst(v):
             if v is None:
@@ -778,8 +814,9 @@ class XRaySimulator:
             return v
 
         payload = {
-            "stl":          str(spine),
-            "stl_mtime":    spine.stat().st_mtime if spine.exists() else None,
+            "stl":          _file("SPINE_STL_PATH"),
+            "shell":        _file("SPINE_SHELL_STL_PATH"),
+            "core":         _file("SPINE_CORE_STL_PATH"),
             "clip_mm":      float(getattr(cfg, "SPINE_CLIP_MM", 0.0)),
             "clip_axis":    str(getattr(cfg, "SPINE_CLIP_AXIS", "z")),
             "iso_cfg":      _lst(getattr(cfg, "GVXR_ISOCENTER", None)),
@@ -790,10 +827,9 @@ class XRaySimulator:
             "det_offset":   float(cfg.GVXR_DET_OFFSET_MM),
             "pixels":       _lst(cfg.GVXR_DETECTOR_PIXELS),
             "pixel_mm":     float(cfg.GVXR_PIXEL_SIZE_MM),
-            "ap_beam":      _lst(cfg.GVXR_AP_BEAM_DIR),
-            "ap_up":        _lst(cfg.GVXR_AP_UP),
-            "lat_beam":     _lst(cfg.GVXR_LAT_BEAM_DIR),
-            "lat_up":       _lst(cfg.GVXR_LAT_UP),
+            # the views in use, which "Align Views to Probe" can change
+            "views":        [[_lst(v.source_pos), _lst(v.detector_pos),
+                              _lst(v._up_ortho)] for v in (self._ap, self._lat)],
             "energy_mev":   float(cfg.GVXR_ENERGY_MEV),
             "photons":      int(cfg.GVXR_PHOTON_COUNT),
             "compound":     str(cfg.SPINE_MATERIAL_COMPOUND),
@@ -1031,12 +1067,29 @@ class XRaySimulator:
         if L < 1e-3:
             return self._ap_bg, self._lat_bg
 
-        self._remove_kwire()
+        try:
+            self._reload_scene(kwire=(tip, base, kwire_radius_mm))
+            ap_snap  = self._render_view(self._ap)
+            lat_snap = self._render_view(self._lat)
+        finally:
+            # Without the wire again, or it would stay in later backgrounds.
+            self._reload_scene()
+        return ap_snap, lat_snap
 
-        # Create cylinder along default +Y axis, length L, then rotate into place
-        _gvxr.makeCylinder("kwire", 20, L, kwire_radius_mm, "mm")
+    def _add_kwire(self, tip: np.ndarray, base: np.ndarray, radius_mm: float):
+        """Add the K-wire to the scenegraph as a steel cylinder, base to tip."""
+        d = tip - base
+        L = float(np.linalg.norm(d))
+
+        # Cylinder along the default +Y axis, centred on the origin
+        _gvxr.makeCylinder("kwire", 20, L, radius_mm, "mm")
         _gvxr.setElement("kwire", "Fe")
         _gvxr.setDensity ("kwire", 7.87, "g/cm3")
+
+        # Translate BEFORE rotating: each gVXR call acts in the node's current
+        # local frame, so after a rotation the translation would be rotated too.
+        centre = (base + tip) / 2.0
+        _gvxr.translateNode("kwire", *centre, "mm")
 
         unit   = d / L
         y_axis = np.array([0.0, 1.0, 0.0])
@@ -1048,32 +1101,6 @@ class XRaySimulator:
             _gvxr.rotateNode("kwire", float(np.degrees(np.arctan2(sin_a, cos_a))), *axis)
         elif cos_a < 0:
             _gvxr.rotateNode("kwire", 180.0, 1.0, 0.0, 0.0)
-
-        centre = (base + tip) / 2.0
-        _gvxr.translateNode("kwire", *centre, "mm")
-
-        _gvxr.addPolygonMeshAsOuterSurface("kwire")
-        self._registered_meshes.append("kwire")
-        self._kwire_in_scene = True
-
-        ap_snap  = self._render_view(self._ap)
-        lat_snap = self._render_view(self._lat)
-        return ap_snap, lat_snap
-
-    def _remove_kwire(self):
-        """Remove K-wire from X-ray renderer and scenegraph."""
-        if not (self._kwire_in_scene and GVXR_AVAILABLE):
-            return
-        try:
-            _gvxr.removePolygonMeshesFromXRayRenderer()
-            self._registered_meshes = [l for l in self._registered_meshes
-                                        if l != "kwire"]
-            # Re-register remaining meshes
-            for lbl in self._registered_meshes:
-                _gvxr.addPolygonMeshAsOuterSurface(lbl)
-        except Exception:
-            pass
-        self._kwire_in_scene = False
 
     # ── Coordinate transform ─────────────────────────────────────────────
 
