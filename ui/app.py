@@ -31,7 +31,7 @@ from PIL import Image, ImageTk
 import config as cfg
 from core.camera import CameraStream, load_intrinsics
 from core.markers import BoardTracker, ProbeTracker
-from core.navigation import NavigationEngine
+from core.navigation import FusedPose, NavigationEngine, check_reference_hole
 from core.xray_sim import XRaySimulator, GVXR_AVAILABLE
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,12 @@ class FluoroSimApp:
         self._status = tk.StringVar(value="Ready.")
         tk.Label(bar, textvariable=self._status, bg="#2d2d2d", fg="#ddd",
                  font=("Segoe UI", 10)).pack(side=tk.RIGHT, padx=10)
+
+        # Reference hole check ("I'm there")
+        self._lbl_hole = tk.Label(self._root, bg="#1e1e1e",
+                                  font=("Segoe UI", 13, "bold"))
+        self._lbl_hole.pack(side=tk.TOP, fill=tk.X, padx=4)
+        self._show_hole_check(None)
 
         # Main split
         main = tk.Frame(self._root, bg="#1e1e1e")
@@ -177,6 +183,7 @@ class FluoroSimApp:
         self._btn_start.configure(state=tk.NORMAL)
         self._btn_stop.configure(state=tk.DISABLED)
         self._status.set("Stopped.")
+        self._show_hole_check(None)
 
     def _on_render_bg(self):
         if not GVXR_AVAILABLE:
@@ -294,6 +301,7 @@ class FluoroSimApp:
         # Fuse and overlay
         fused = self._nav.fuse(board_a, probe_a, board_b, probe_b)
         self._last_fused = fused
+        self._show_hole_check(fused)
 
         if fused.valid and self._ap_bg is not None:
             ap_out  = self._sim.overlay_probe(
@@ -319,6 +327,22 @@ class FluoroSimApp:
         self._root.after(cfg.UPDATE_INTERVAL_MS, self._loop)
 
     # ── Display helpers ───────────────────────────────────────────────
+
+    def _show_hole_check(self, pose: Optional[FusedPose]):
+        """Show how far the probe is from being fully in the reference hole."""
+        if pose is None or not pose.valid:
+            text = ("Reference hole: not tracking" if pose is None
+                    else "Reference hole: probe or board not visible")
+            self._lbl_hole.configure(text=text, fg="#888")
+            return
+        c = check_reference_hole(pose, cfg.WORLD_TO_SPINE)
+        verdict = "I'M THERE" if c.ok else "not there"
+        self._lbl_hole.configure(
+            text=f"Reference hole: {verdict}  |  "
+                 f"tip {c.tip_mm:.1f} mm off (sideways {c.side_mm:.1f}, "
+                 f"depth {c.depth_mm:+.1f})  |  angle {c.axis_deg:.1f}°  |  "
+                 f"{pose.n_cameras} camera(s)",
+            fg="#50dc50" if c.ok else "#ffa040")
 
     def _show(self, label: tk.Label, img: np.ndarray,
               w: int = cfg.XRAY_PANEL_W, h: int = cfg.XRAY_PANEL_H):

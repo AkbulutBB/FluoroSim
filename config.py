@@ -295,6 +295,15 @@ BEARING_POSITIONS = [
     {"label": "B8_probe_tip",  "position_mm": (-77.00,  -8.00,  38.50), "radius_mm": 1.5},
 ]
 
+# Reference hole for the "I'm there" check: push the rod in until it stops and
+# the app compares the tracked tip and direction with these two points.
+# Both read from the Fusion platform assembly (same origin as the bearings).
+# Kept separate from B8_probe_tip above, which is 6.2 mm away from the hole end.
+REFERENCE_HOLE_END_MM = (-71.0, -8.0, 36.9)   # rod tip when fully inserted
+REFERENCE_HOLE_TOP_MM = (-71.0, -8.0, 80.0)   # centre of the opening
+REFERENCE_MAX_TIP_MM  = 5.0                   # project error limits
+REFERENCE_MAX_AXIS_DEG = 5.0
+
 # Spine STL local frame -> gVXR world (CAD platform) frame. Rigid 4x4,
 # rotation included -- do NOT assume translation-only (an earlier version of
 # this comment did; that was wrong).

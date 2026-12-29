@@ -91,6 +91,11 @@ python main.py
 1. **Render X-ray Background** — generates AP + LAT from the STL (once, ~1–3 s)
 2. **Start** — begins dual-camera tracking
 3. Move the probe; its trajectory overlays live on both views (~5 Hz, 3 ms overlay)
+   - The line under the toolbar is the **"I'm there" check**. Push the rod into
+     the reference hole until it stops: it turns green when the tracked tip is
+     within 5 mm and the direction within 5° of the CAD hole, and it shows the
+     measured errors. Negative depth means the rod is not fully in. The hole is
+     set by `REFERENCE_HOLE_END_MM` and `REFERENCE_HOLE_TOP_MM` in `config.py`.
 4. **Photorealistic Snapshot** — re-renders with the K-wire as an actual
    tungsten/steel cylinder casting a true X-ray shadow (~2–10 s)
 
