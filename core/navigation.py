@@ -50,6 +50,44 @@ class FusedPose:
     valid:      bool
 
 
+@dataclass
+class HoleCheck:
+    """Tracked probe compared with the reference hole ("I'm there" check)."""
+    tip_mm:   float   # distance from the tracked tip to the end of the hole
+    side_mm:  float   # part of it across the hole
+    depth_mm: float   # part of it along the hole; negative = not fully in
+    axis_deg: float   # angle between the rod and the hole
+    ok:       bool    # both errors within the limits in config.py
+
+
+def check_reference_hole(pose: FusedPose, to_pose_frame: np.ndarray) -> HoleCheck:
+    """
+    Compare a valid pose with the reference hole.
+
+    to_pose_frame : 4x4 transform from the CAD platform frame to the frame of
+                    the pose (WORLD_TO_SPINE for an engine built with
+                    BOARD_TO_SPINE).
+    """
+    end = transform_point(to_pose_frame, cfg.REFERENCE_HOLE_END_MM)
+    top = transform_point(to_pose_frame, cfg.REFERENCE_HOLE_TOP_MM)
+    hole_dir = (end - top) / np.linalg.norm(end - top)
+    rod = pose.tip_world - pose.base_world
+    rod_dir = rod / np.linalg.norm(rod)
+
+    offset = pose.tip_world - end
+    depth  = float(offset @ hole_dir)
+    tip_mm = float(np.linalg.norm(offset))
+    axis_deg = float(np.degrees(np.arccos(np.clip(rod_dir @ hole_dir, -1.0, 1.0))))
+    return HoleCheck(
+        tip_mm=tip_mm,
+        side_mm=float(np.linalg.norm(offset - depth * hole_dir)),
+        depth_mm=depth,
+        axis_deg=axis_deg,
+        ok=(tip_mm <= cfg.REFERENCE_MAX_TIP_MM
+            and axis_deg <= cfg.REFERENCE_MAX_AXIS_DEG),
+    )
+
+
 class NavigationEngine:
     """Fuses dual-camera detections into a single world-space probe pose."""
 

@@ -32,7 +32,9 @@ from core.camera import make_charuco_board  # noqa: E402
 from core.markers import (  # noqa: E402
     BoardTracker, ProbeTracker, invert_transform, make_transform, transform_point,
 )
-from core.navigation import NavigationEngine  # noqa: E402
+from core.navigation import (  # noqa: E402
+    FusedPose, NavigationEngine, check_reference_hole,
+)
 from core.pivot import solve_pivot  # noqa: E402
 
 # Project targets (see the README error budget)
@@ -191,6 +193,63 @@ def test_full_chain(rng) -> None:
           f"median {np.median(axes):.2f}, worst {max(axes):.2f} deg")
 
 
+def test_reference_hole(rng) -> None:
+    print("\nReference hole (\"I'm there\"), rod axis along the hole")
+    to_board = invert_transform(cfg.BOARD_TO_WORLD)
+    end = transform_point(to_board, cfg.REFERENCE_HOLE_END_MM)
+    top = transform_point(to_board, cfg.REFERENCE_HOLE_TOP_MM)
+    into = (end - top) / np.linalg.norm(end - top)
+    check("hole end on the board", np.allclose(end, (61.0, 34.1, 15.0)),
+          f"{np.round(end, 2)}, direction {np.round(into, 2)}")
+
+    # Exact poses, so the expected numbers are known.
+    def exact(offset_mm=(0, 0, 0), tilt_deg=0.0):
+        tip = np.array(cfg.REFERENCE_HOLE_END_MM) + offset_mm
+        a = np.radians(tilt_deg)
+        base = tip + 100.0 * np.array([np.sin(a), 0.0, np.cos(a)])
+        return check_reference_hole(FusedPose(
+            transform_point(cfg.WORLD_TO_SPINE, tip),
+            transform_point(cfg.WORLD_TO_SPINE, base), 2, 0.0, True),
+            cfg.WORLD_TO_SPINE)
+
+    c = exact()
+    check("seated exactly", c.ok and c.tip_mm < 1e-6 and c.axis_deg < 1e-3, "")
+    c = exact((3.0, 0.0, 4.5))
+    check("4.5 mm short and 3 mm sideways is refused",
+          not c.ok and np.allclose((c.side_mm, c.depth_mm), (3.0, -4.5)),
+          f"sideways {c.side_mm:.1f}, depth {c.depth_mm:+.1f} mm")
+    c = exact(tilt_deg=6.0)
+    check("6 deg tilt is refused", not c.ok and abs(c.axis_deg - 6) < 1e-6,
+          f"angle {c.axis_deg:.1f} deg")
+
+    # Rendered images of the seated probe, both cameras. The hole fixes the
+    # flag 66-197 mm above the board edge, so the view is centred between them.
+    board, probe = BoardTracker(), ProbeTracker()
+    T_board_a = make_transform(np.eye(3), [-63.0, 62.0, 450.0])
+    pivot = np.array([0.0, 0.0, 450.0])
+    turn = make_transform(rot(0, 45, 0), pivot - rot(0, 45, 0) @ pivot)
+    for name, lift_mm, expected in (("fully in", 0.0, True),
+                                    ("pulled out by 15 mm", 15.0, False)):
+        checks, n_two = [], 0
+        for _ in range(6):
+            R = FACING @ rot(0, 22.5 + rng.uniform(-10, 10), 0)
+            tip = end - lift_mm * into
+            T_probe = make_transform(R, tip - R @ cfg.ROD_TIP_IN_PROBE)
+            nav = NavigationEngine(cfg.BOARD_TO_SPINE)
+            seen = []
+            for view in (np.eye(4), turn):
+                img = render(rng, view @ T_board_a @ T_probe, view @ T_board_a)
+                seen += [board.estimate(img, K, DIST), probe.estimate(img, K, DIST)]
+            fused = nav.fuse(*seen)
+            n_two += fused.n_cameras == 2
+            checks.append(check_reference_hole(fused, cfg.WORLD_TO_SPINE))
+        check(f"rendered, {name}",
+              n_two == 6 and all(c.ok == expected for c in checks),
+              f"tip {min(c.tip_mm for c in checks):.1f}-"
+              f"{max(c.tip_mm for c in checks):.1f} mm, angle up to "
+              f"{max(c.axis_deg for c in checks):.1f} deg")
+
+
 def pivot_poses(rng, tip, n, tilt=(25.0, 25.0), noise_px=0.3, slip_mm=0.0):
     """Probe poses estimated by two cameras while the tip stays in a dimple."""
     obj = np.concatenate(list(cfg.PROBE_MARKER_OBJ_PTS.values())).astype(float)
@@ -256,6 +315,7 @@ def main() -> int:
     rng = np.random.default_rng(0)
     test_single_camera(rng)
     test_full_chain(rng)
+    test_reference_hole(rng)
     test_pivot(rng)
     n_bad = _results.count(False)
     print("\n" + ("ALL TESTS PASSED" if n_bad == 0
